@@ -12,7 +12,7 @@ function. greenworks is NAN-era C++ built on the pre-2014 RemoteStorage
 workshop API. steamworks.js is solid, but each contribution means Rust,
 napi-rs, and a three-platform build matrix; adding one setter
 (`SetItemUpdateLanguage`) took two forked repos and a patch file. Here the flat
-surface is already generated: 25 interfaces, 801 functions, and 191
+surface is already generated: 25 interfaces, 807 functions, and 191
 callback structs with per-platform offset tables. When a new SDK ships, you
 regenerate instead of porting.
 
@@ -52,6 +52,10 @@ ids, handles) are `bigint` everywhere.
 | [Getting-Started](Getting-Started) | Requirements, install, app id setup, your first script, process lifecycle. |
 | [Core-API](Core-API) | `init`, `InitOptions`, the `Steam` class, the error classes, every package export. |
 | [Workshop](Workshop) | The curated `steam.workshop` layer: create, update, query, delete, per-language text. |
+| [Stats](Stats) | The curated `steam.stats` layer: achievements, per-user stats, global percentages. |
+| [Cloud](Cloud) | The curated `steam.cloud` layer: read, write, list and delete Steam Cloud files. |
+| [Leaderboards](Leaderboards) | The curated `steam.leaderboards` layer: find or create, upload a score, download entries. |
+| [Lobbies](Lobbies) | The curated `steam.lobbies` layer: create, join, search, lobby data, lobby chat. |
 | [Flat-API](Flat-API) | The generated `flat` namespace: interface classes, enums, consts, struct layouts. |
 | [How-It-Works](How-It-Works) | The loader, the manual dispatch pump, and the offset-table struct decoder. |
 | [Recipes](Recipes) | Short worked examples for common jobs. |
@@ -65,9 +69,12 @@ The committed output is generated from SDK 1.65 (`sdk.lock.json` records the
 version and the `steam_api.json` hash). Not covered:
 
 - Game server APIs are not wired up.
-- 18 of the 819 flat functions are skipped: those taking C function pointers
-  (debug hooks, netsockets status callbacks) and those passing structs by value
-  (Steam Input action data). The generator lists every skip when it runs.
+- 12 of the 819 flat functions are skipped: 9 take C function pointers (debug
+  hooks, netsockets status callbacks), and 3 pass a struct by value whose layout
+  cannot be proven safe (`SteamIPAddress_t` is a C union, and
+  `SteamPartyBeaconLocation_t` packs differently per platform). The generator
+  lists every skip when it runs. The Steam Input action-data calls, which used
+  to be part of that list, are bound since 0.3.0.
 - Structs containing C unions (`SteamNetworkingIdentity` and relatives) get no
   layout table, because `steam_api.json` cannot express unions and a guessed
   layout would read garbage. They are excluded loudly, not wrongly.

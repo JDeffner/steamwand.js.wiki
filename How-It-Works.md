@@ -14,12 +14,13 @@ about four small hand-written modules.
    out to listeners.
 3. **Struct decoder** (`src/runtime/struct.ts`). Turns a raw byte buffer into a
    plain object using an explicit offset table.
-4. **Generated classes** (`src/generated/`). 25 interface classes, 801
+4. **Generated classes** (`src/generated/`). 25 interface classes, 807
    functions, 215 struct layouts, 191 callbacks, 116 enums, 97 consts. See
    [Flat API](Flat-API).
-5. **Curated workshop layer** (`src/api/workshop.ts`). Hand-written promises over
-   `ISteamUGC`: create, update, query, delete, with per-language text and
-   progress reporting. See [Workshop](Workshop).
+5. **Curated layers** (`src/api/`). Hand-written promises and helpers over five
+   interfaces: [Workshop](Workshop) over `ISteamUGC`, [Stats](Stats) and
+   [Leaderboards](Leaderboards) over `ISteamUserStats`, [Cloud](Cloud) over
+   `ISteamRemoteStorage`, and [Lobbies](Lobbies) over `ISteamMatchmaking`.
 
 `Steam` in `src/index.ts` ties them together and is the only object most callers
 touch.
@@ -116,6 +117,14 @@ resolves with the payload buffer, and `callResultStruct` decodes it.
 `callResult(0n)` rejects immediately, without touching the pending map: Steam
 returns `k_uAPICallInvalid` when it refuses a call outright.
 
+Since 0.3.0 both `callResult` and `callResultStruct` take an optional expected
+callback id as their last argument. When it is set and the completion carries a
+different id, the promise rejects with `SteamApiCallError` before anything is
+read or decoded, so a result struct never reaches `decodeStruct` with the wrong
+layout. The generated async wrappers and all five curated layers pass it, taking
+the value from `callbackIdByName`. Omit it and the pump accepts whatever Steam
+sends, which is the old behaviour.
+
 ## Why manual dispatch
 
 Valve offers two callback models. `SteamAPI_RunCallbacks` dispatches into C++
@@ -206,8 +215,9 @@ a struct, `Buffer.alloc(n)` for a text buffer. The patterns are in
 ## Process model
 
 One process, one library handle, one pipe, one pump. `Steam` holds no global
-state beyond that, but Steam itself does, so a second `init()` in the same
-process is not supported.
+state beyond that, but Steam itself does, so only one session may be open at a
+time: `init()` throws while another one is running. `close()` releases the lock,
+and an `init()` after it starts a fresh session in the same process.
 
 An FFI mistake aborts the process. Passing a 4-byte buffer where Steam writes 8,
 or null where it expects memory, is a segfault inside the Steam DLL. There is no
@@ -230,7 +240,7 @@ That is how the CK3 modding toolkit uses it. See [Recipes](Recipes).
 | `SteamParamStringArray_t` marshalling, `stringArray()` | `src/runtime/types.ts` |
 | `init()`, `Steam`, interface getters, `steam.on()` | `src/index.ts` |
 | `SteamInitError`, `SteamResultError`, `eResultName` | `src/api/errors.ts` |
-| Curated workshop layer | `src/api/workshop.ts` |
+| Curated layers | `src/api/{workshop,stats,cloud,leaderboards,lobbies}.ts` |
 | Generated interface classes | `src/generated/interfaces/*.ts` |
 | Generated layouts, callbacks, enums, consts | `src/generated/{structs,callbacks,enums,consts}.ts` |
 | The generator | `scripts/generate.ts` |

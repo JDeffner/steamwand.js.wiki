@@ -25,7 +25,12 @@ src/
   index.ts           init(), the Steam class, the public exports
   api/
     errors.ts        SteamResultError, SteamInitError, eResultName
+    guards.ts        the ok() and must() throw helpers the layers share
     workshop.ts      the curated workshop layer
+    stats.ts         achievements and per-user stats
+    cloud.ts         Steam Cloud files
+    leaderboards.ts  find or create, upload, download
+    lobbies.ts       lobby create/join/data/chat/search
   runtime/
     native.ts        koffi library load, core exports, lazy func() cache
     dispatch.ts      manual dispatch pump, call results, SteamApiCallError
@@ -38,6 +43,7 @@ runtime/
 test/
   offsets.test.ts            offline layout regression
   live/workshop.live.test.ts full workshop round trip
+  live/curated.live.test.ts  stats, cloud, leaderboards, lobbies
 sdk.lock.json        which SDK the generated output came from
 ```
 
@@ -80,14 +86,24 @@ bump moves an offset, this is what tells you.
 pnpm test:live
 ```
 
-The live test is guarded by `describe.skipIf(!process.env.STEAM_LIVE)`, so
-`pnpm test` walks over it silently. `pnpm test:live` sets `STEAM_LIVE=1` and
-runs the full workshop round trip on Spacewar (appid 480): init, create a
-private throwaway item, upload content and default-language text, submit a
+Both live files are guarded by `describe.skipIf(!process.env.STEAM_LIVE)`, so
+`pnpm test` walks over them silently. `pnpm test:live` sets `STEAM_LIVE=1` and
+runs both on Spacewar (appid 480).
+
+`test/live/workshop.live.test.ts` is the full workshop round trip: init, create
+a private throwaway item, upload content and default-language text, submit a
 German translation through `SetItemUpdateLanguage`, query both languages back,
 check the item appears in the user's item list, then delete it. `afterAll`
-deletes the item even when a test fails, so it does not leave workshop
-garbage behind. The upload steps have 120 second timeouts.
+deletes the item even when a test fails, so it does not leave workshop garbage
+behind. The upload steps have 120 second timeouts.
+
+`test/live/curated.live.test.ts` covers the other four layers: the achievement
+schema and display text, the current player count and the global percentages,
+one cloud file written, read back, listed and deleted, the quota reads, a
+leaderboard lookup that accepts either the found or the `null` path, and one
+lobby created, written to, chatted in and left. It touches nothing durable: one
+temporary cloud file and one private throwaway lobby, both cleaned up, and it
+neither unlocks an achievement nor uploads a score.
 
 ```bash
 pnpm smoke

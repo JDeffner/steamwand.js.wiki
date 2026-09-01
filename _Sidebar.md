@@ -8,6 +8,10 @@
 
 - [Core API](Core-API)
 - [Workshop](Workshop)
+- [Stats](Stats)
+- [Cloud](Cloud)
+- [Leaderboards](Leaderboards)
+- [Lobbies](Lobbies)
 - [Flat API](Flat-API)
 
 **Internals**
