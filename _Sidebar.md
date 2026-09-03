@@ -12,6 +12,13 @@
 - [Cloud](Cloud)
 - [Leaderboards](Leaderboards)
 - [Lobbies](Lobbies)
+- [Social](Social)
+- [Overlay](Overlay)
+- [Auth](Auth)
+- [System](System)
+- [Capture](Capture)
+- [Controllers](Controllers)
+- [DLC](DLC)
 - [Flat API](Flat-API)
 
 **Internals**

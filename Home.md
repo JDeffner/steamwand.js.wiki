@@ -56,6 +56,13 @@ ids, handles) are `bigint` everywhere.
 | [Cloud](Cloud) | The curated `steam.cloud` layer: read, write, list and delete Steam Cloud files. |
 | [Leaderboards](Leaderboards) | The curated `steam.leaderboards` layer: find or create, upload a score, download entries. |
 | [Lobbies](Lobbies) | The curated `steam.lobbies` layer: create, join, search, lobby data, lobby chat. |
+| [Social](Social) | The curated `steam.social` layer: persona, friend list, avatars, rich presence. |
+| [Overlay](Overlay) | The curated `steam.overlay` layer: overlay dialogs, invite dialogs, notification placement. |
+| [Auth](Auth) | The curated `steam.auth` layer: session and Web API tickets, session validation, account facts. |
+| [System](System) | The curated `steam.system` layer: machine and client facts, gamepad keyboards. |
+| [Capture](Capture) | The curated `steam.capture` layer: screenshots, library entries, tags, the hooked key. |
+| [Controllers](Controllers) | The curated `steam.controllers` layer: Steam Input handles, action sets, action data, haptics. |
+| [DLC](DLC) | The curated `steam.dlc` layer: the DLC list of the running app. |
 | [Flat-API](Flat-API) | The generated `flat` namespace: interface classes, enums, consts, struct layouts. |
 | [How-It-Works](How-It-Works) | The loader, the manual dispatch pump, and the offset-table struct decoder. |
 | [Recipes](Recipes) | Short worked examples for common jobs. |

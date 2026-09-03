@@ -1,10 +1,12 @@
 # Core API
 
 The handwritten surface: one function to start, one class to hold everything,
-four error types. The five curated layers have their own pages
+four error types. The twelve curated layers have their own pages
 ([Workshop](Workshop), [Stats](Stats), [Cloud](Cloud),
-[Leaderboards](Leaderboards), [Lobbies](Lobbies)), and the generated interface
-classes are on [Flat-API](Flat-API).
+[Leaderboards](Leaderboards), [Lobbies](Lobbies), [Social](Social),
+[Overlay](Overlay), [Auth](Auth), [System](System), [Capture](Capture),
+[Controllers](Controllers), [DLC](DLC)), and the generated interface classes
+are on [Flat-API](Flat-API).
 
 ```ts
 import { init, Steam, SteamInitError, SteamResultError, flat } from 'steamwand.js';
@@ -57,6 +59,29 @@ switch app ids without restarting the process.
 | `appId` | `number` | none | App id to initialize under. Omit to rely on `steam_appid.txt` or an existing `SteamAppId` environment variable. |
 | `libPath` | `string` | the bundled `runtime/<platform>/steam_api*` file | Absolute path of the `steam_api` library to load. |
 | `pumpIntervalMs` | `number` | `50` | Manual-dispatch pump interval in milliseconds. |
+
+## isSteamRunning
+
+```ts
+function isSteamRunning(libPath?: string): boolean;
+```
+
+Reports whether a Steam client is running on this machine. Loads the library
+but does not start the Steam API, so it is safe to call on its own, before
+`init`, to tell "Steam is not running" apart from the other init failures.
+`libPath` overrides the bundled redistributable, as in `InitOptions`.
+
+## restartAppIfNecessary
+
+```ts
+function restartAppIfNecessary(appId: number, libPath?: string): boolean;
+```
+
+Wraps `SteamAPI_RestartAppIfNecessary`. Call it at the very top of the
+process, before `init`. When it returns `true`, Steam is relaunching your app
+under its own control, so exit at once and let that copy take over. It always
+returns `false` when a `steam_appid.txt` sits next to the executable, which is
+why that file belongs in development only.
 
 ## class Steam
 
@@ -113,9 +138,10 @@ dropped and the first letter lowercased:
 
 ### Curated getters
 
-Five task-level layers and the async wrapper sit on top, cached the same way.
+Twelve task-level layers and the async wrapper sit on top, cached the same way.
 Each is built on first access from the interface it wraps, this session's
-dispatch pump, and (for `workshop`) `steam.appId`.
+dispatch pump, `steam.on` and `steam.once` where it needs callbacks, and (for
+`workshop`) `steam.appId`.
 
 | Getter | Type | Wraps | Page |
 | --- | --- | --- | --- |
@@ -124,7 +150,23 @@ dispatch pump, and (for `workshop`) `steam.appId`.
 | `steam.cloud` | `Cloud` | `steam.remoteStorage` | [Cloud](Cloud) |
 | `steam.leaderboards` | `Leaderboards` | `steam.userStats` | [Leaderboards](Leaderboards) |
 | `steam.lobbies` | `Lobbies` | `steam.matchmaking` | [Lobbies](Lobbies) |
+| `steam.social` | `Social` | `steam.friends`, `steam.utils` | [Social](Social) |
+| `steam.overlay` | `Overlay` | `steam.friends`, `steam.utils` | [Overlay](Overlay) |
+| `steam.auth` | `Auth` | `steam.user` | [Auth](Auth) |
+| `steam.system` | `System` | `steam.utils`, `steam.apps` | [System](System) |
+| `steam.capture` | `Capture` | `steam.screenshots` | [Capture](Capture) |
+| `steam.controllers` | `Controllers` | `steam.input` | [Controllers](Controllers) |
+| `steam.dlc` | `Apps` | `steam.apps` | [DLC](DLC) |
 | `steam.async` | `flat.SteamAsync` | every interface | [Flat API](Flat-API) |
+
+Seven of those getters are named after the job rather than after the interface,
+because the generated accessor already holds the obvious name: `social` and
+`overlay` because `steam.friends` is `ISteamFriends`, `auth` because
+`steam.user` is `ISteamUser`, `system` because `steam.utils` is `ISteamUtils`,
+`capture` because `steam.screenshots` is `ISteamScreenshots`, `controllers`
+because `steam.input` is `ISteamInput`, and `dlc` because `steam.apps` is
+`ISteamApps`. The class behind `steam.dlc` is still called `Apps`; only the
+getter is renamed.
 
 `steam.async` is the generated layer, not a curated one: it returns every flat
 call that yields a `SteamAPICall_t` as a promise of the decoded result struct,
@@ -182,6 +224,44 @@ in the table. Call results (the reply to an async call, such as
 `CreateItemResult_t`) do not arrive here; they resolve the promise returned by
 the call instead.
 
+### once
+
+```ts
+once<K>(callbackName: K, match?: (data) => boolean): Promise<SteamCallbackMap[K]>;
+```
+
+Awaits the first plain callback of `callbackName` that `match` accepts. Same
+lookup and same per-platform decode as [on](#on), but it settles a promise
+instead of calling a listener, and it unsubscribes itself once it does.
+`match` defaults to accepting the first callback.
+
+This is the awaitable form for the flat calls that answer through a broadcast
+callback rather than a call result, which is a different mechanism: a call
+result belongs to one `SteamAPICall_t` handle, a broadcast callback belongs to
+nobody, so it has to be matched by hand. `GetAuthSessionTicket` is the
+canonical case, and `match` is how you tell your ticket's confirmation from
+another one that happens to be in flight.
+
+```ts
+const ticket = Buffer.alloc(1024);
+const size = Buffer.alloc(4);
+const handle = steam.user.GetAuthSessionTicket(ticket, ticket.length, size, null);
+const r = await steam.once('GetAuthSessionTicketResponse_t', (e) => e.m_hAuthTicket === handle);
+console.log(r.m_eResult);
+```
+
+The pump keeps the process alive while the promise is pending, so a script that
+does nothing but await one of these will not exit early.
+
+**Throws** `steamwand: unknown callback struct '<name>'` for an unknown name.
+The promise **rejects** with
+`steamwand: dispatch stopped while waiting for a callback` when
+[close](#close) runs while it is still waiting.
+
+[auth.getSessionTicket](Auth#getsessionticket),
+[auth.getWebApiTicket](Auth#getwebapiticket) and
+[system.showGamepadTextInput](System#showgamepadtextinput) are built on this.
+
 ### close
 
 ```ts
@@ -190,7 +270,9 @@ close(): void;
 
 Stops the pump and calls `SteamAPI_Shutdown`. Idempotent: the second call
 returns immediately. Pending async calls reject with
-`steamwand: dispatch stopped while call was in flight`.
+`steamwand: dispatch stopped while call was in flight`, and pending
+[once](#once) promises with
+`steamwand: dispatch stopped while waiting for a callback`.
 
 It also releases the one-session-per-process lock, so [init](#init) may run
 again afterwards. Do not use this `Steam`, its interfaces, or its curated layers
@@ -287,8 +369,9 @@ Not every failure has a class. These are thrown as `Error`, all prefixed with
 | `a Steam session is already open (one init per process); call close() on it first` | `init`, while another session is open. |
 | `unsupported platform <name>` | The loader, on a `process.platform` that is not win32, linux, or darwin. |
 | `<accessor> returned null (is Steam initialized?)` | An interface constructor. |
-| `unknown callback struct '<name>'` | `steam.on`. |
+| `unknown callback struct '<name>'` | `steam.on` and `steam.once`. |
 | `dispatch stopped while call was in flight` | `close()`, for each pending call. |
+| `dispatch stopped while waiting for a callback` | `close()`, for each pending `steam.once`. |
 | `buffer too small for struct (<n> < <size>)` | `decodeStruct`, on a payload shorter than the layout. |
 | `no generated layout for struct <name>` | `flat.layoutOf`, for a struct with no layout table (unions are excluded). |
 
@@ -300,6 +383,8 @@ Everything below is exported from the package root.
 | --- | --- | --- |
 | `init` | function | Initialize Steam and start the pump. Returns `Steam`. |
 | `Steam` | class | The handle returned by `init`: interfaces, callbacks, shutdown. |
+| `isSteamRunning` | function | Whether a Steam client is running. Safe before `init`. |
+| `restartAppIfNecessary` | function | Relaunch through Steam when started from the executable. Call before `init`. |
 | `InitOptions` | type | Options accepted by `init`. |
 | `SteamNative` | class | The loaded `steam_api` library, its core exports, and the symbol cache. |
 | `SteamDispatch` | class | The manual dispatch pump: `runFrame`, `callResult`, `on`, `start`, `stop`. |
@@ -318,6 +403,7 @@ Everything below is exported from the package root.
 | `QueryOptions` | type | Language and description options for workshop queries. |
 | `UpdateProgress` | type | Status and byte counts reported during an upload. |
 | `WorkshopItem` | type | One workshop item, decoded and named. |
+| `AdditionalPreview` | type | One extra preview on an item: url, file name, and `EItemPreviewType`. |
 | `WorkshopItemUpdate` | type | The fields one `submitUpdate` writes. |
 | `WorkshopStatistic` | type | Names of the item statistics that queries return. |
 | `UserItemsPage` | type | One page of a user's items plus `totalResults`. |
@@ -336,6 +422,30 @@ Everything below is exported from the package root.
 | `Lobbies` | class | The curated lobbies layer. See [Lobbies](Lobbies). |
 | `LobbySearchOptions` | type | Filters for one lobby search. |
 | `LobbyChatMessage` | type | Sender and text of one lobby chat message. |
+| `Social` | class | The curated friends, presence, and avatar layer. See [Social](Social). |
+| `Friend` | type | One friend list entry: id, name, state, relationship. |
+| `Avatar` | type | Decoded avatar: size plus RGBA pixels. |
+| `AvatarSize` | type | `'small' \| 'medium' \| 'large'`. |
+| `PersonaStateChange` | type | Which user changed, and which parts. |
+| `RichPresenceJoinRequest` | type | A friend's "Join game" click and their connect string. |
+| `LobbyJoinRequest` | type | An accepted lobby invite: lobby id and inviter. |
+| `Overlay` | class | The curated Steam overlay layer. See [Overlay](Overlay). |
+| `OverlayDialog` | type | Top level overlay dialog names, open to any string. |
+| `OverlayUserDialog` | type | Per-user overlay dialog names, open to any string. |
+| `OverlayActivation` | type | Whether the overlay just opened or closed. |
+| `Auth` | class | The curated auth ticket layer. See [Auth](Auth). |
+| `AuthTicket` | type | Ticket handle, raw bytes, and their hex form. |
+| `ValidateTicketResult` | type | One session validation answer, with the licence owner. |
+| `System` | class | The curated machine and client facts layer. See [System](System). |
+| `SteamImage` | type | Decoded Steam image: size plus RGBA pixels. |
+| `GamepadTextInputOptions` | type | Prompt, mode, and starting text for the gamepad keyboard. |
+| `Capture` | class | The curated screenshot layer. See [Capture](Capture). |
+| `ScreenshotReady` | type | Handle and `EResult` of one finished screenshot. |
+| `Controllers` | class | The curated Steam Input layer. See [Controllers](Controllers). |
+| `DigitalAction` | type | Pressed state of one digital action, plus whether it is bound. |
+| `AnalogAction` | type | Both axes of one analog action, its source mode, and whether it is bound. |
+| `Apps` | class | The curated DLC layer, reached as `steam.dlc`. See [DLC](DLC). |
+| `DlcInfo` | type | One DLC: app id, availability, display name. |
 | `flat` | namespace | The whole generated layer: 25 interface classes, enums, consts, struct and callback layouts. See [Flat-API](Flat-API). |
 
 `SteamNative` and `SteamDispatch` are exported because `steam.native` and

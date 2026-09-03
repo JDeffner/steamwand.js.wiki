@@ -5,8 +5,10 @@
 - Node 18 or newer.
 - The Steam client, running and logged in. The library talks to the client, not
   to the web API.
-- Windows x64, Linux x64, or macOS. Any other `process.platform` makes the
-  loader throw `steamwand: unsupported platform <name>`.
+- Windows x64, Linux x64, Linux ARM64, or macOS (x64 and Apple silicon; the
+  library is one universal binary). Any other `process.platform` makes the
+  loader throw `steamwand: unsupported platform <name>`. Valve ships no
+  Windows ARM64 library.
 - A Steamworks partner account if you want to work with your own app id. For
   learning and testing, app id 480 (Spacewar) is public and needs no account.
 
@@ -160,9 +162,10 @@ absolute path relative to the installed package:
 | --- | --- |
 | Windows x64 | `runtime/win64/steam_api64.dll` |
 | Linux x64 | `runtime/linux64/libsteam_api.so` |
-| macOS | `runtime/osx/libsteam_api.dylib` |
+| Linux ARM64 | `runtime/linuxarm64/libsteam_api.so` |
+| macOS (x64 and arm64) | `runtime/osx/libsteam_api.dylib` |
 
-Two consequences for packaging. First, if you bundle your app into a single
+Three consequences for packaging. First, if you bundle your app into a single
 file (esbuild, `pkg`, an Electron asar), the `runtime/` folder must still exist
 on disk two levels above the emitted `dist/runtime/platform.js`, or the load
 fails. Second, when that is inconvenient, point the loader anywhere you like:
@@ -170,6 +173,13 @@ fails. Second, when that is inconvenient, point the loader anywhere you like:
 ```ts
 const steam = init({ appId: 480, libPath: '/opt/mygame/steam_api64.dll' });
 ```
+
+Third, koffi 3 ships its native binary as a separate package,
+`@koromix/koffi-<os>-<arch>`, installed as a sibling of `koffi` in
+`node_modules` (npm installs only the one for the build machine). An Electron
+`asarUnpack` or `files` rule that keeps `steamwand.js/**` alone misses it and
+fails at runtime with `Cannot find the native Koffi module`; keep `koffi/**`
+and `@koromix/**` as well.
 
 Shipping the Steamworks redistributables with your game is normal practice and
 allowed under the Steamworks SDK Access Agreement. The SDK headers and
