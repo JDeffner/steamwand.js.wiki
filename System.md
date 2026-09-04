@@ -9,9 +9,10 @@ Everything here reads the running Steam client, so it answers right away.
 [showGamepadTextInput](#showgamepadtextinput) is the one exception: it opens
 the Big Picture keyboard and resolves when the user is done with it.
 
-One method comes from a different interface. [gameLanguage](#gamelanguage) is
-`ISteamApps.GetCurrentGameLanguage`, because it belongs next to
-[uiLanguage](#uilanguage) and nowhere else.
+Some methods come from a different interface. [gameLanguage](#gamelanguage) and
+everything under [the running app](#the-running-app) are `ISteamApps` reads,
+because they answer questions about this process rather than about its DLC,
+which is what [DLC](DLC) covers.
 
 The `System` instance is created lazily and cached on the `Steam` object. The
 overlay calls of `ISteamUtils` are on [Overlay](Overlay), and avatars have
@@ -74,6 +75,167 @@ gameLanguage(): string
 The language this app was launched in, same code format. **This is the one to
 localize the game with**: the user may run the client in one language and the
 game in another.
+
+## The running app
+
+Since v0.6.0. The rest of this section is what `ISteamApps` says about the
+process you are in: where it lives on disk, which build and branch it is, how
+it was launched, and whose licence it runs under. All of it is a local read.
+
+### installDir
+
+```ts
+installDir(appId?: number): string | null
+```
+
+The absolute install directory of an app, defaulting to the running one, or
+`null` when Steam knows no path for that app id.
+
+Steam also answers for an app the user owns but has not installed, with the
+path it *would* install to, so pair this with
+[isAppInstalled](#isappinstalled) before touching the files. The path is read
+into a 1024-byte buffer.
+
+```ts
+import { init } from 'steamwand.js';
+
+const steam = init({ appId: 480 });
+console.log(steam.system.installDir(), steam.system.buildId());
+steam.close();
+```
+
+### isAppInstalled
+
+```ts
+isAppInstalled(appId: number): boolean
+```
+
+Whether an app's files are on disk. Meant for the other app in a launcher or a
+bundle; DLC state is [dlc.isInstalled](DLC#isowned-and-isinstalled).
+
+### buildId
+
+```ts
+buildId(): number
+```
+
+The build id of the running app, or 0 when the app is not running under Steam.
+Steamworks assigns a new one on every upload, so this is the version number to
+put in a bug report or a crash log.
+
+### currentBeta
+
+```ts
+currentBeta(): string | null
+```
+
+The beta branch the app is running from, or `null` on the default branch, which
+is where a user without a beta opt-in is. `null` is the normal answer for a
+shipped game.
+
+### listBetas
+
+```ts
+listBetas(): BetaBranch[]
+```
+
+The beta branches of the running app that this user may see, in Steam's order.
+Empty when the app has no branches.
+
+Steam reports one flags field per branch; this spreads it into the five
+booleans of [BetaBranch](#betabranch). Names are read into a 64-byte buffer and
+descriptions into a 256-byte one, and a branch Steam refuses at its index is
+skipped rather than pushed half-filled.
+
+```ts
+for (const beta of steam.system.listBetas()) {
+  console.log(beta.name, beta.buildId, beta.installed ? '(installed)' : '');
+}
+```
+
+### setActiveBeta
+
+```ts
+setActiveBeta(name: string): void
+```
+
+Switches the app to a beta branch. The empty string switches back to the
+default branch.
+
+**Steam only records the choice.** The branch is downloaded and the app runs
+from it after the next restart through Steam, so nothing changes in the running
+process. A private branch has to be unlocked with its password in the Steam
+client first.
+
+Throws `Error: steamwand: SetActiveBeta returned false (...)` for an unknown or
+locked branch name.
+
+### launchCommandLine and launchQueryParam
+
+```ts
+launchCommandLine(): string
+launchQueryParam(key: string): string
+```
+
+`launchCommandLine` is the arguments Steam launched this app with, or an empty
+string when there were none. This is where a `steam://run/<appid>//<params>`
+link ends up, and where a `+connect` string lands when a friend's invite
+started the app rather than finding it running. It is read into a 1024-byte
+buffer.
+
+`launchQueryParam` is one parameter of a `steam://run/<appid>//?key=value`
+link, already parsed, or an empty string when the app was not launched with it.
+Pass the key with no leading `?` or `&`.
+
+### onLaunchParameters
+
+```ts
+onLaunchParameters(listener: () => void): () => void
+```
+
+Subscribes to new launch arguments arriving for the running app, and returns an
+unsubscribe function.
+
+It fires when Steam passes a `steam://run/<appid>//<params>` link to an app
+that is already up, which is how a second click on a store or web link reaches
+it. The callback carries no payload: read the new arguments with
+[launchCommandLine or launchQueryParam](#launchcommandline-and-launchqueryparam).
+
+```ts
+const off = steam.system.onLaunchParameters(() => {
+  console.log(steam.system.launchCommandLine());
+});
+// later: off();
+```
+
+### appOwner and isFamilyShared
+
+```ts
+appOwner(): bigint
+isFamilyShared(): boolean
+```
+
+`appOwner` is the Steam id of the account whose licence this app runs under,
+which is the local user except under Family Sharing. `isFamilyShared` is the
+same fact as a boolean.
+
+A borrowed session ends the moment the owner starts playing, so a game that
+cares about long sessions should warn the player rather than lose their
+progress.
+
+### timedTrial
+
+```ts
+timedTrial(): { secondsAllowed: number; secondsPlayed: number } | null
+```
+
+The trial budget for an app the user is only trying out, or `null` when this is
+not a timed trial, which is the normal answer.
+
+```ts
+const trial = steam.system.timedTrial();
+if (trial) console.log(trial.secondsAllowed - trial.secondsPlayed, 'seconds left');
+```
 
 ## ipCountry
 
@@ -240,6 +402,23 @@ Returned by [image](#image).
 | `height` | `number` | Height in pixels. |
 | `rgba`   | `Buffer` | Raw pixels, 4 bytes each in RGBA order, `width * height * 4` long. |
 
+### BetaBranch
+
+Since v0.6.0. One entry from [listBetas](#listbetas). The five booleans are
+Steam's `EBetaBranchFlags` bits, spread out.
+
+| Field         | Type      | Meaning |
+| ------------- | --------- | ------- |
+| `name`        | `string`  | Branch name, the one [setActiveBeta](#setactivebeta) takes. |
+| `description` | `string`  | Description the developer wrote, empty if there is none. |
+| `buildId`     | `number`  | Build id currently on that branch. |
+| `lastUpdated` | `number`  | When the branch was last updated, as a Unix time in seconds. |
+| `isDefault`   | `boolean` | The app's default branch, the one a user without an opt-in runs. |
+| `available`   | `boolean` | The branch is available to this user. |
+| `isPrivate`   | `boolean` | The branch needs a password to opt into. |
+| `selected`    | `boolean` | The branch the user picked in the Steam client. |
+| `installed`   | `boolean` | The branch that is installed right now. |
+
 ### GamepadTextInputOptions
 
 Taken by [showGamepadTextInput](#showgamepadtextinput). Only `description` is
@@ -260,12 +439,15 @@ required.
 | `Error: steamwand: ShowGamepadTextInput returned false (not in Big Picture mode?)` | The keyboard could not be shown, which is the normal outcome outside Big Picture mode and Steam Deck. |
 | `Error: steamwand: GetEnteredGamepadTextInput returned false (...)` | Steam had text but refused to copy it out. |
 | `Error: steamwand: GetImageRGBA returned false (...)` | [image](#image) read a size but not the pixels. |
+| `Error: steamwand: SetActiveBeta returned false (...)` | [setActiveBeta](#setactivebeta) got an unknown branch name, or one the user has not unlocked. |
 
 Nothing here throws `SteamResultError`: no method waits for a call result.
 
 ## What this layer does not do
 
-The rest of `ISteamUtils` is on the raw generated `steam.utils`:
+The `ISteamApps` calls this layer does not take are on [DLC](DLC) or on the raw
+`steam.apps`; that page lists them. The rest of `ISteamUtils` is on the raw
+generated `steam.utils`:
 
 - The overlay calls, wrapped separately on [Overlay](Overlay):
   `SetOverlayNotificationPosition`, `SetOverlayNotificationInset`,

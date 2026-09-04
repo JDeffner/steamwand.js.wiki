@@ -51,7 +51,7 @@ ids, handles) are `bigint` everywhere.
 | [Home](Home) | This page: what the library is, and where everything else lives. |
 | [Getting-Started](Getting-Started) | Requirements, install, app id setup, your first script, process lifecycle. |
 | [Core-API](Core-API) | `init`, `InitOptions`, the `Steam` class, the error classes, every package export. |
-| [Workshop](Workshop) | The curated `steam.workshop` layer: create, update, query, delete, per-language text. |
+| [Workshop](Workshop) | The curated `steam.workshop` layer: publish, browse, subscribe, download, per-language text. |
 | [Stats](Stats) | The curated `steam.stats` layer: achievements, per-user stats, global percentages. |
 | [Cloud](Cloud) | The curated `steam.cloud` layer: read, write, list and delete Steam Cloud files. |
 | [Leaderboards](Leaderboards) | The curated `steam.leaderboards` layer: find or create, upload a score, download entries. |
@@ -62,7 +62,10 @@ ids, handles) are `bigint` everywhere.
 | [System](System) | The curated `steam.system` layer: machine and client facts, gamepad keyboards. |
 | [Capture](Capture) | The curated `steam.capture` layer: screenshots, library entries, tags, the hooked key. |
 | [Controllers](Controllers) | The curated `steam.controllers` layer: Steam Input handles, action sets, action data, haptics. |
-| [DLC](DLC) | The curated `steam.dlc` layer: the DLC list of the running app. |
+| [DLC](DLC) | The curated `steam.dlc` layer: the DLC list, ownership, install, and download progress. |
+| [Inventory](Inventory) | The curated `steam.items` layer: Steam Inventory Service items, definitions, prices, purchases. |
+| [P2P](P2P) | The curated `steam.p2p` layer: packets to and from other Steam users by Steam id. |
+| [Recording](Recording) | The curated `steam.recording` layer: Game Recording timeline events and phases. |
 | [Flat-API](Flat-API) | The generated `flat` namespace: interface classes, enums, consts, struct layouts. |
 | [How-It-Works](How-It-Works) | The loader, the manual dispatch pump, and the offset-table struct decoder. |
 | [Recipes](Recipes) | Short worked examples for common jobs. |
@@ -76,6 +79,10 @@ The committed output is generated from SDK 1.65 (`sdk.lock.json` records the
 version and the `steam_api.json` hash). Not covered:
 
 - Game server APIs are not wired up.
+- `ISteamNetworkingSockets` and `ISteamNetworkingMessages` take
+  `SteamNetworkingIdentity`, a union struct (see below), so only their
+  generated methods that avoid it are usable. The curated [P2P](P2P) layer
+  sits on the older `ISteamNetworking` packet calls instead.
 - 12 of the 819 flat functions are skipped: 9 take C function pointers (debug
   hooks, netsockets status callbacks), and 3 pass a struct by value whose layout
   cannot be proven safe (`SteamIPAddress_t` is a C union, and

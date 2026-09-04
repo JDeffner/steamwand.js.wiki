@@ -208,108 +208,76 @@ void main();
 For a user's items from another app, pass `appId` to `getUserItems`. It is used
 as both the creator app id and the consumer app id of the query.
 
-## List subscribed items and their install paths
+## Load the mods a player subscribed to
 
-This is raw `ISteamUGC` territory, so out params are `Buffer`s you allocate
-yourself: 8 bytes per `uint64`, 4 bytes per `uint32`. `GetSubscribedItems` writes
-an array of `PublishedFileId_t`, so the buffer is `8 * count` bytes and you read
-each id with `readBigUInt64LE(i * 8)`. `GetItemState` returns a bit field of
-`EItemState` flags, so test it with `&`. Pass the same `bIncludeLocallyDisabled`
-to `GetNumSubscribedItems` and `GetSubscribedItems` or the counts disagree.
+`listSubscribed` is a local read, so it is cheap to call at every startup.
+`getState` says whether the content is on disk and whether Steam has a newer
+version, and `getInstallInfo` gives the absolute content path. An item that is
+subscribed but not installed yet is one Steam is still downloading; `download`
+forces it now and resolves once the files are there.
 
 ```ts
-import { init, flat } from 'steamwand.js';
+import { init } from 'steamwand.js';
 
-const S = flat.EItemState;
-const NAMED_STATES: [number, string][] = [
-  [S.k_EItemStateSubscribed, 'subscribed'], [S.k_EItemStateInstalled, 'installed'],
-  [S.k_EItemStateNeedsUpdate, 'needs-update'], [S.k_EItemStateDownloading, 'downloading'],
-  [S.k_EItemStateDownloadPending, 'download-pending'], [S.k_EItemStateLegacyItem, 'legacy'],
-  [S.k_EItemStateDisabledLocally, 'disabled-locally'],
-];
-const stateFlags = (state: number) =>
-  NAMED_STATES.filter(([bit]) => state & bit).map(([, name]) => name).join(',') || 'none';
-
-function main() {
+async function main() {
   const steam = init({ appId: 480 });
   try {
-    const count = steam.ugc.GetNumSubscribedItems(false);
-    const ids = Buffer.alloc(count * 8);
-    const written = steam.ugc.GetSubscribedItems(ids, count, false);
-    for (let i = 0; i < written; i++) {
-      const fileId = ids.readBigUInt64LE(i * 8);
-      const size = Buffer.alloc(8); // uint64 out
-      const folder = Buffer.alloc(1024); // char[] out
-      const ts = Buffer.alloc(4); // uint32 out
-      const installed = steam.ugc.GetItemInstallInfo(fileId, size, folder, folder.length, ts);
-      const path = installed
-        ? folder.toString('utf8', 0, Math.max(folder.indexOf(0), 0))
-        : '(not installed)';
-      console.log(fileId.toString(), stateFlags(steam.ugc.GetItemState(fileId)), path);
+    const mods: string[] = [];
+    for (const fileId of steam.workshop.listSubscribed()) {
+      const state = steam.workshop.getState(fileId);
+      if (!state.installed || state.needsUpdate) {
+        await steam.workshop.download(fileId, {
+          onProgress: (p) => console.log(fileId, `${p.bytesDownloaded} / ${p.bytesTotal}`),
+        });
+      }
+      const info = steam.workshop.getInstallInfo(fileId);
+      if (info) mods.push(info.path);
     }
+    console.log('mod folders', mods);
+    await steam.workshop.startPlaytimeTracking(steam.workshop.listSubscribed());
   } finally {
     steam.close();
   }
 }
 
-main();
+void main();
 ```
 
-`GetItemInstallInfo` returns `false` when the item is not installed, and then the
-buffers still hold whatever you allocated them with, so check the return value
-before you read them. `size` holds the bytes on disk, `ts` the Unix timestamp of
-the last update.
+`onInstalled` fires for downloads the Steam client runs on its own, which is how
+a running game notices that a subscribed mod just updated. See
+[Workshop](Workshop#oninstalled).
 
-## Download an item and wait for it
+## Build an in-game mod browser
 
-`DownloadItem` only queues the download and returns a `boolean`, so the return
-value tells you nothing about the outcome. The result arrives as two plain
-callbacks: `DownloadItemResult_t` when the transfer ends (with `m_eResult`) and
-`ItemInstalled_t` when the files are on disk. `steam.on` subscribes by struct
-name, decodes with the generated per-platform layout, and returns an unsubscribe
-function. Filter on `m_nPublishedFileId`, because both callbacks fire for every
-item the client downloads. `GetItemDownloadInfo` fills two `uint64` out params
-for a progress bar.
+`browse` is the cursor-paged query behind a mod browser. Rank by trend, votes,
+or date, filter by tags and text, and hand the `nextCursor` back for the next
+page. `subscribe` is one call; after it the item behaves like any other
+subscribed mod in the recipe above.
 
 ```ts
 import { init, flat } from 'steamwand.js';
 
-const FILE_ID = 3786319531n;
-
-function main() {
+async function main() {
   const steam = init({ appId: 480 });
-  const offDownload = steam.on<flat.DownloadItemResult_t>('DownloadItemResult_t', (d) => {
-    if (d.m_nPublishedFileId === FILE_ID) console.log('transfer result', d.m_eResult);
-  });
-  const offInstalled = steam.on<flat.ItemInstalled_t>('ItemInstalled_t', (d) => {
-    if (d.m_nPublishedFileId !== FILE_ID) return;
-    const folder = Buffer.alloc(1024);
-    steam.ugc.GetItemInstallInfo(FILE_ID, Buffer.alloc(8), folder, folder.length, Buffer.alloc(4));
-    console.log('installed at', folder.toString('utf8', 0, Math.max(folder.indexOf(0), 0)));
-    offDownload();
-    offInstalled();
-    clearInterval(ticker);
-    steam.close();
-  });
-  if (!steam.ugc.DownloadItem(FILE_ID, true)) {
-    steam.close();
-    return console.error('DownloadItem returned false (not subscribed, or unknown id)');
-  }
-  const ticker = setInterval(() => {
-    const done = Buffer.alloc(8);
-    const total = Buffer.alloc(8);
-    if (steam.ugc.GetItemDownloadInfo(FILE_ID, done, total)) {
-      console.log(`${done.readBigUInt64LE(0)} / ${total.readBigUInt64LE(0)} bytes`);
+  try {
+    const page = await steam.workshop.browse({
+      queryType: flat.EUGCQuery.k_EUGCQuery_RankedByTrend,
+      trendDays: 7,
+      searchText: 'map',
+      requiredTags: ['gameplay'],
+    });
+    for (const item of page.items) {
+      console.log(item.title, item.statistics.numSubscriptions ?? 0n, item.previewUrl);
     }
-  }, 500);
+    console.log(`${page.items.length} of ${page.totalResults}, next cursor ${page.nextCursor}`);
+    if (page.items[0]) await steam.workshop.subscribe(page.items[0].fileId);
+  } finally {
+    steam.close();
+  }
 }
 
-main();
+void main();
 ```
-
-Compare `m_eResult` against `flat.EResult.k_EResultOK`. The dispatch pump is
-`unref`'d, so it never holds the process open by itself. The `setInterval` above
-does, which is what keeps this script alive until the install callback clears it.
 
 ## Unlock an achievement
 
@@ -344,44 +312,36 @@ function main() {
 main();
 ```
 
-## Read DLC and the install directory
+## Read DLC, the install directory, and the beta branch
 
-`GetAppInstallDir` and `BGetDLCDataByIndex` both write into `char` buffers you
-allocate, and neither trims the result, so cut it at the first NUL with
-`indexOf(0)`. `BGetDLCDataByIndex` fills three out params at once: a `uint32`
-app id, a one-byte boolean, and the name buffer.
+`steam.dlc` answers the ownership and install questions per DLC and can start an
+install that resolves once the files are there. `steam.system` carries the facts
+about the running app: where it is installed, which build it is, which beta
+branch is active.
 
 ```ts
 import { init } from 'steamwand.js';
 
-const CK3 = 1158310;
-const cstr = (buf: Buffer) => buf.toString('utf8', 0, Math.max(buf.indexOf(0), 0));
-
-function main() {
+async function main() {
   const steam = init({ appId: 480 });
   try {
-    const folder = Buffer.alloc(1024);
-    steam.apps.GetAppInstallDir(CK3, folder, folder.length);
-    console.log('installed at', cstr(folder), 'owned', steam.apps.BIsSubscribedApp(CK3));
-    console.log('game language', steam.apps.GetCurrentGameLanguage());
-    for (let i = 0; i < steam.apps.GetDLCCount(); i++) {
-      const dlcAppId = Buffer.alloc(4);
-      const available = Buffer.alloc(1);
-      const name = Buffer.alloc(256);
-      if (!steam.apps.BGetDLCDataByIndex(i, dlcAppId, available, name, name.length)) continue;
-      const id = dlcAppId.readUInt32LE(0);
-      console.log(id, cstr(name), 'installed:', steam.apps.BIsDlcInstalled(id));
+    console.log('installed at', steam.system.installDir(), 'build', steam.system.buildId());
+    console.log('beta', steam.system.currentBeta() ?? 'default', 'language', steam.system.gameLanguage());
+    for (const dlc of steam.dlc.listDlc()) {
+      const owned = steam.dlc.isOwned(dlc.appId);
+      console.log(dlc.appId, dlc.name, owned ? 'owned' : 'not owned', steam.dlc.isInstalled(dlc.appId));
+      if (owned && !steam.dlc.isInstalled(dlc.appId)) await steam.dlc.install(dlc.appId);
     }
   } finally {
     steam.close();
   }
 }
 
-main();
+void main();
 ```
 
-`GetDLCCount` and `BGetDLCDataByIndex` report DLC for the app id the process was
-initialized with, so run this under the app id you care about.
+`listDlc` reports the DLC of the app id the process was initialized with, so run
+this under the app id you care about.
 
 ## Run the binding in a child process
 

@@ -1,8 +1,10 @@
 # Workshop
 
-`steam.workshop` is the curated layer over `ISteamUGC`. It covers the publishing
-side of the Steam Workshop: create an item, upload content, write per-language
-title and description, query items back, delete an item.
+`steam.workshop` is the curated layer over `ISteamUGC`. It covers both sides of
+the Steam Workshop. For a creator: create an item, upload content, write
+per-language title and description, query items back, delete an item. For a
+player, since v0.6.0: browse the workshop, subscribe, download, find the
+installed content on disk, vote, and favorite.
 
 The `Workshop` instance is created lazily and cached on the `Steam` object. It
 is bound to the app id the `Steam` instance was initialized with
@@ -171,6 +173,174 @@ const page = await steam.workshop.getUserItems(1, steam.accountId());
 console.log(`${page.items.length} of ${page.totalResults}`);
 ```
 
+## browse
+
+Since v0.6.0.
+
+```ts
+browse(opts?: BrowseOptions): Promise<BrowsePage>
+```
+
+Searches the whole workshop of an app through `CreateQueryAllUGCRequestCursor`:
+the query behind an in-game mod browser. `queryType` picks the ranking
+(`EUGCQuery`, default `k_EUGCQuery_RankedByVote`), `requiredTags`,
+`excludedTags`, `matchAnyTag`, and `searchText` filter, and `trendDays` sets the
+window for the trend rankings. Pages are cursor based: pass `'*'` (or nothing)
+for the first page and the returned `nextCursor` for the next one, until it is
+`null`. Cursors do not stop at the 1000-page limit that the page-number query
+has.
+
+```ts
+let cursor: string | null = '*';
+while (cursor) {
+  const page = await steam.workshop.browse({
+    queryType: flat.EUGCQuery.k_EUGCQuery_RankedByTrend,
+    trendDays: 7,
+    requiredTags: ['gameplay'],
+    cursor,
+  });
+  for (const item of page.items) console.log(item.title, item.statistics.numSubscriptions);
+  cursor = page.nextCursor;
+}
+```
+
+`QueryOptions` (`language`, `longDescription`, `children`, ...) apply here too.
+Throws `SteamResultError` with `operation: 'SendQueryUGCRequest'` on a non-OK
+result, and a plain `Error` if a filter setter returns false.
+
+## subscribe and unsubscribe
+
+Since v0.6.0.
+
+```ts
+subscribe(fileId: bigint): Promise<void>
+unsubscribe(fileId: bigint): Promise<void>
+```
+
+`SubscribeItem` and `UnsubscribeItem`, awaited through their result structs.
+After `subscribe`, Steam downloads the item on its own; await
+[download](#download) when the game needs the content now, or listen with
+[onInstalled](#oninstalled). After `unsubscribe`, Steam removes the content once
+the app exits, and the local list behind `listSubscribed` catches up on the
+client's next sync, so it can still carry the item for a moment. Both throw
+`SteamResultError` on a non-OK result, for example `k_EResultFileNotFound`.
+
+## listSubscribed, getState, getInstallInfo, getDownloadInfo
+
+Since v0.6.0. Four local reads, no round trip.
+
+```ts
+listSubscribed(includeLocallyDisabled?: boolean): bigint[]
+getState(fileId: bigint): ItemState
+getInstallInfo(fileId: bigint): InstallInfo | null
+getDownloadInfo(fileId: bigint): DownloadProgress | null
+```
+
+`listSubscribed` is the list a game walks at startup to find its mods. Pass
+`true` to include items the user disabled in the Steam client. `getState` turns
+the `EItemState` bit field into named booleans. `getInstallInfo` is null while
+the item is not on disk; otherwise it carries the absolute content path, which
+is the one value most games need. `getDownloadInfo` is null unless a download is
+running.
+
+```ts
+for (const fileId of steam.workshop.listSubscribed()) {
+  const state = steam.workshop.getState(fileId);
+  const info = steam.workshop.getInstallInfo(fileId);
+  console.log(fileId, state.needsUpdate ? 'update pending' : 'current', info?.path);
+}
+```
+
+## download
+
+Since v0.6.0.
+
+```ts
+download(
+  fileId: bigint,
+  opts?: { highPriority?: boolean; onProgress?: (p: DownloadProgress) => void; progressIntervalMs?: number },
+): Promise<void>
+```
+
+`DownloadItem`, then waits for the matching `DownloadItemResult_t`. Resolves once
+the content is on disk, so `getInstallInfo` answers right after. Use it for a
+subscribed item the game needs before it can continue, or for an item the user
+is not subscribed to, which Steam then keeps only until the app exits.
+`highPriority` (default `true`) puts it in front of the client's other
+downloads. `onProgress` polls `getDownloadInfo` on a timer, 500 ms by default,
+and never runs after the promise settles.
+
+Throws a plain `Error` if Steam refuses to queue the download (unknown item, or
+no access to that workshop), and `SteamResultError` with
+`operation: 'DownloadItem'` if the transfer ends with a non-OK result.
+
+## onInstalled
+
+Since v0.6.0.
+
+```ts
+onInstalled(listener: (event: { fileId: bigint; appId: number }) => void): () => void
+```
+
+`ItemInstalled_t`, for every install and update for this app, whoever started it.
+This is how a running game learns that a subscribed mod just updated. Returns the
+unsubscribe function.
+
+## vote and getVote
+
+Since v0.6.0.
+
+```ts
+vote(fileId: bigint, up: boolean): Promise<void>
+getVote(fileId: bigint): Promise<'up' | 'down' | 'skipped' | null>
+```
+
+`SetUserItemVote` and `GetUserItemVote`. `getVote` is `null` while the user has
+not voted, and `'skipped'` when they chose not to. Both throw `SteamResultError`
+on a non-OK result; voting on your own item gives `k_EResultAccessDenied`.
+
+## addToFavorites and removeFromFavorites
+
+Since v0.6.0.
+
+```ts
+addToFavorites(fileId: bigint, appId?: number): Promise<void>
+removeFromFavorites(fileId: bigint, appId?: number): Promise<void>
+```
+
+`AddItemToFavorites` and `RemoveItemFromFavorites`, awaited through
+`UserFavoriteItemsListChanged_t`. `appId` defaults to `steam.appId`.
+
+## startPlaytimeTracking and stopPlaytimeTracking
+
+Since v0.6.0.
+
+```ts
+startPlaytimeTracking(fileIds: bigint[]): Promise<void>
+stopPlaytimeTracking(fileIds?: bigint[]): Promise<void>
+```
+
+Tell Steam which items a session uses, so their playtime statistics grow (the
+`numSecondsPlayed` and `numPlaytimeSessions` counters, and the playtime
+rankings in [browse](#browse)). Steam caps one call at 100 items. Leave the
+argument off `stopPlaytimeTracking` to stop every item at once.
+
+## showEula and getEulaStatus
+
+Since v0.6.0.
+
+```ts
+showEula(): boolean
+getEulaStatus(): Promise<WorkshopEulaStatus>
+```
+
+A user who has not accepted the Steam Workshop legal agreement cannot publish,
+which `createItem` reports through `legalAgreementRequired`. `showEula` opens
+the agreement in the overlay and returns `false` when the overlay is disabled.
+`getEulaStatus` reads the current version and whether the user accepted it, and
+throws `SteamResultError` with `k_EResultInvalidParam` for an app that has no
+workshop agreement configured (Spacewar is one).
+
 ## Types
 
 ### WorkshopItemUpdate
@@ -271,6 +441,48 @@ this layer. Call `steam.ugc.GetQueryUGCStatistic` yourself for those.
 | -------------- | ---------------- | ------- |
 | `items`        | `WorkshopItem[]` | Items on this page. |
 | `totalResults` | `number`         | `m_unTotalMatchingResults` for the whole query. |
+
+### BrowseOptions
+
+`QueryOptions` plus the fields below. Every field is optional.
+
+| Field          | Type       | Meaning |
+| -------------- | ---------- | ------- |
+| `appId`        | `number`   | Workshop to search. Default `steam.appId`. |
+| `queryType`    | `number`   | `EUGCQuery` ranking. Default `k_EUGCQuery_RankedByVote`. |
+| `matchingType` | `number`   | `EUGCMatchingUGCType`. Default `k_EUGCMatchingUGCType_Items`. |
+| `searchText`   | `string`   | Text the title or description must contain. |
+| `requiredTags` | `string[]` | Tags every item must carry, or any of them with `matchAnyTag`. |
+| `excludedTags` | `string[]` | Tags no item may carry. |
+| `matchAnyTag`  | `boolean`  | Match any of `requiredTags` instead of all. |
+| `trendDays`    | `number`   | Window for the trend rankings, 1 to 180. |
+| `cursor`       | `string`   | `'*'` or omitted for the first page, then `nextCursor`. |
+
+### BrowsePage
+
+`UserItemsPage` plus `nextCursor: string | null`, `null` after the last page.
+
+### ItemState
+
+One boolean per `EItemState` bit: `subscribed`, `legacy`, `installed`,
+`needsUpdate`, `downloading`, `downloadPending`, `disabledLocally`.
+
+### InstallInfo
+
+| Field        | Type     | Meaning |
+| ------------ | -------- | ------- |
+| `path`       | `string` | Absolute content folder (or file, for legacy items). |
+| `sizeOnDisk` | `bigint` | Bytes on disk. |
+| `timestamp`  | `number` | Last update of the installed content, Unix seconds. |
+
+### DownloadProgress
+
+`bytesDownloaded` and `bytesTotal`, both `bigint`. `bytesTotal` is `0n` before
+Steam knows the size.
+
+### WorkshopEulaStatus
+
+`version`, `accepted`, `needsAction`, and `actionTime` (Unix seconds, or 0).
 
 ## Per-language text
 
@@ -383,18 +595,12 @@ reports an IO failure, or with
 
 ## What this layer does not do
 
-`Workshop` covers publishing only. Everything on the consumer side goes through
-`steam.ugc`, the raw generated `ISteamUGC` class. That includes:
+- Key/value tag filters on queries (`AddRequiredKeyValueTag`), date range
+  filters, the cloud file name filter, and admin queries.
+- Playtime statistics per user, content descriptors, `SetItemsDisabledLocally`,
+  `SetSubscriptionsLoadOrder`, and the game server workshop calls
+  (`BInitWorkshopForGameServer`).
+- The legacy `ISteamRemoteStorage` publishing calls, which Valve deprecated.
 
-- `SubscribeItem`, `UnsubscribeItem`, `GetNumSubscribedItems`, `GetSubscribedItems`
-- `GetItemState` and the `EItemState` flags
-- `GetItemInstallInfo` (install folder, size on disk, timestamp)
-- `DownloadItem`, `GetItemDownloadInfo`, and the `DownloadItemResult_t` and
-  `ItemInstalled_t` callbacks
-- collections, key-value tags, additional previews, voting, favorites
-- `CreateQueryAllUGCRequestPage` and `CreateQueryAllUGCRequestCursor`, the
-  browse-the-whole-workshop queries
-
-Those calls take raw `Buffer` out params and return flat booleans. [Flat
-API](Flat-API) explains the calling convention, and [Recipes](Recipes) has
-working snippets for the common ones.
+Those calls stay on `steam.ugc`, the raw generated `ISteamUGC` class. [Flat
+API](Flat-API) explains the calling convention.

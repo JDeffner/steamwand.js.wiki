@@ -19,6 +19,9 @@
 - [Capture](Capture)
 - [Controllers](Controllers)
 - [DLC](DLC)
+- [Inventory](Inventory)
+- [P2P](P2P)
+- [Recording](Recording)
 - [Flat API](Flat-API)
 
 **Internals**

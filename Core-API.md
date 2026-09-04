@@ -1,11 +1,12 @@
 # Core API
 
 The handwritten surface: one function to start, one class to hold everything,
-four error types. The twelve curated layers have their own pages
+four error types. The fifteen curated layers have their own pages
 ([Workshop](Workshop), [Stats](Stats), [Cloud](Cloud),
 [Leaderboards](Leaderboards), [Lobbies](Lobbies), [Social](Social),
 [Overlay](Overlay), [Auth](Auth), [System](System), [Capture](Capture),
-[Controllers](Controllers), [DLC](DLC)), and the generated interface classes
+[Controllers](Controllers), [DLC](DLC), [Inventory](Inventory), [P2P](P2P),
+[Recording](Recording)), and the generated interface classes
 are on [Flat-API](Flat-API).
 
 ```ts
@@ -138,7 +139,7 @@ dropped and the first letter lowercased:
 
 ### Curated getters
 
-Twelve task-level layers and the async wrapper sit on top, cached the same way.
+Fifteen task-level layers and the async wrapper sit on top, cached the same way.
 Each is built on first access from the interface it wraps, this session's
 dispatch pump, `steam.on` and `steam.once` where it needs callbacks, and (for
 `workshop`) `steam.appId`.
@@ -157,16 +158,21 @@ dispatch pump, `steam.on` and `steam.once` where it needs callbacks, and (for
 | `steam.capture` | `Capture` | `steam.screenshots` | [Capture](Capture) |
 | `steam.controllers` | `Controllers` | `steam.input` | [Controllers](Controllers) |
 | `steam.dlc` | `Apps` | `steam.apps` | [DLC](DLC) |
+| `steam.items` | `Inventory` | `steam.inventory` | [Inventory](Inventory) |
+| `steam.p2p` | `P2P` | `steam.networking` | [P2P](P2P) |
+| `steam.recording` | `Timeline` | `steam.timeline` | [Recording](Recording) |
 | `steam.async` | `flat.SteamAsync` | every interface | [Flat API](Flat-API) |
 
-Seven of those getters are named after the job rather than after the interface,
+Nine of those getters are named after the job rather than after the interface,
 because the generated accessor already holds the obvious name: `social` and
 `overlay` because `steam.friends` is `ISteamFriends`, `auth` because
 `steam.user` is `ISteamUser`, `system` because `steam.utils` is `ISteamUtils`,
 `capture` because `steam.screenshots` is `ISteamScreenshots`, `controllers`
-because `steam.input` is `ISteamInput`, and `dlc` because `steam.apps` is
-`ISteamApps`. The class behind `steam.dlc` is still called `Apps`; only the
-getter is renamed.
+because `steam.input` is `ISteamInput`, `dlc` because `steam.apps` is
+`ISteamApps`, `items` because `steam.inventory` is `ISteamInventory`, and
+`recording` because `steam.timeline` is `ISteamTimeline`. The classes behind
+`steam.dlc`, `steam.items`, and `steam.recording` are still called `Apps`,
+`Inventory`, and `Timeline`; only the getters are renamed.
 
 `steam.async` is the generated layer, not a curated one: it returns every flat
 call that yields a `SteamAPICall_t` as a promise of the decoded result struct,

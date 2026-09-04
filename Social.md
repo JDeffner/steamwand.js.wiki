@@ -63,6 +63,77 @@ empty name and offline (0), and offline is indistinguishable from actually
 being offline, so call [requestUserInformation](#requestuserinformation) first
 when that matters.
 
+## friendGame
+
+Since v0.6.0.
+
+```ts
+friendGame(steamId: bigint): FriendGame | null
+```
+
+What a user is playing right now, or `null` when they are in no game or the
+client has no data for them.
+
+Steam answers with a CGameID, which packs the app id into its low 24 bits;
+`appId` is that app id, already unpacked. A user on a game server also reports
+the server address as a dotted quad and its two ports, and a user in a lobby
+reports a `lobbyId` you can pass straight to [lobbies.join](Lobbies#join). A
+single player session reports an empty `ip`, zero ports and a `null` lobby.
+
+```ts
+for (const friend of steam.social.listFriends()) {
+  const game = steam.social.friendGame(friend.steamId);
+  if (game) console.log(friend.name, 'is in', game.appId);
+}
+```
+
+## listFriendsInGame
+
+Since v0.6.0.
+
+```ts
+listFriendsInGame(appId?: number): (Friend & { game: FriendGame })[]
+```
+
+The immediate friends who are playing one app right now, in Steam's friend list
+order. `appId` defaults to the running app, which makes this the "who of my
+friends is in this game" list an invite UI needs.
+
+Each entry is a [Friend](#friend) with its [FriendGame](#friendgame) attached,
+so an invite needs no second call:
+
+```ts
+for (const friend of steam.social.listFriendsInGame()) {
+  if (friend.game.lobbyId) await steam.lobbies.join(friend.game.lobbyId);
+}
+```
+
+Only `k_EFriendFlagImmediate` friends are considered. Clan members and blocked
+users never show up here, whatever they are playing.
+
+## friendLevel, nickname and hasFriend
+
+Since v0.6.0.
+
+```ts
+friendLevel(steamId: bigint): number
+nickname(steamId: bigint): string | null
+hasFriend(steamId: bigint, flags?: number): boolean
+```
+
+`friendLevel` is a user's Steam level, or 0 while the client has no data for
+them. `nickname` is the private nickname the local user gave that user, or
+`null` when there is none: nicknames are local to this account, nobody else
+sees them, and showing one instead of the persona name is what the Steam client
+itself does. `hasFriend` checks the relationship against an `EFriendFlags` bit
+field, defaulting to `k_EFriendFlagImmediate`, the plain friend list.
+
+```ts
+const other = 76561197960287930n;
+const label = steam.social.nickname(other) ?? steam.social.friendName(other);
+console.log(label, steam.social.friendLevel(other), steam.social.hasFriend(other));
+```
+
 ## requestUserInformation
 
 ```ts
@@ -198,6 +269,38 @@ steam.social.onGameLobbyJoinRequested(async (r) => {
 });
 ```
 
+## inviteToGame and setPlayedWith
+
+Since v0.6.0.
+
+```ts
+inviteToGame(steamId: bigint, connectString: string): void
+setPlayedWith(steamId: bigint): void
+```
+
+`inviteToGame` sends a friend an invite into this user's game, shown in their
+Steam chat. If they already run the app it arrives as
+[onGameRichPresenceJoinRequested](#ongamerichpresencejoinrequested) carrying
+this connect string; if not, Steam launches the app and passes the string on
+the command line, where
+[system.launchCommandLine](System#launchcommandline-and-launchqueryparam) reads
+it. The string is capped at 256 UTF-8 bytes.
+
+`setPlayedWith` puts a user in the local user's "Recently played with" list,
+which is where a player goes to add a stranger from the last match as a friend.
+Call it once per other player at the end of a session. Steam has no result for
+it, so it cannot fail from JavaScript.
+
+```ts
+const lobbyId = await steam.lobbies.create(flat.ELobbyType.k_ELobbyTypeFriendsOnly, 4);
+steam.social.inviteToGame(friendId, `+connect_lobby ${lobbyId}`);
+// at the end of the match:
+steam.social.setPlayedWith(friendId);
+```
+
+Throws `Error: steamwand: InviteUserToGame returned false (...)` when the
+connect string is over its byte cap or the user cannot be invited.
+
 ## Types
 
 ### Friend
@@ -210,6 +313,20 @@ One entry from [listFriends](#listfriends).
 | `name`         | `string` | Persona name, empty while Steam has not cached it. |
 | `state`        | `number` | `EPersonaState`. |
 | `relationship` | `number` | `EFriendRelationship`: 0 none, 1 blocked, 3 friend. |
+
+### FriendGame
+
+Since v0.6.0. Returned by [friendGame](#friendgame), and attached as `game` to
+every entry of [listFriendsInGame](#listfriendsingame).
+
+| Field       | Type             | Meaning |
+| ----------- | ---------------- | ------- |
+| `appId`     | `number`         | App id of the game, from the low 24 bits of the CGameID. |
+| `gameId`    | `bigint`         | The full CGameID, which also encodes the id type and the mod id. |
+| `lobbyId`   | `bigint \| null` | Lobby the user is in, ready for `steam.lobbies.join`, or `null` for none. |
+| `ip`        | `string`         | Game server address as a dotted quad, empty when there is no server. |
+| `port`      | `number`         | Game server port, 0 when there is no server. |
+| `queryPort` | `number`         | Game server query port, 0 when there is no server. |
 
 ### Avatar
 
@@ -248,6 +365,7 @@ Returned by [avatar](#avatar). `AvatarSize` is
 | Shape | When |
 | --- | --- |
 | `Error: steamwand: SetRichPresence returned false (invalid handle or argument?)` | A key or value is over its byte cap, or the 20 key limit is reached. |
+| `Error: steamwand: InviteUserToGame returned false (...)` | [inviteToGame](#invitetogame-and-setplayedwith) got a connect string over 256 bytes, or a user Steam will not deliver an invite to. |
 | `Error: steamwand: GetImageSize returned false (...)`, `GetImageRGBA returned false (...)` | [avatar](#avatar) got a handle from Steam that Steam then refused. |
 
 Nothing here throws `SteamResultError`, because nothing here waits for a call
@@ -261,9 +379,8 @@ The rest of `ISteamFriends` is on the raw generated `steam.friends`:
 - Clans: `GetClanCount`, `GetClanName`, `GetClanOfficerCount`, and the clan
   chat calls.
 - Coplay: `GetCoplayFriendCount` and `GetFriendCoplayGame`.
-- `GetFriendGamePlayed`, which says which app a friend is in and which lobby.
-- `SetPersonaName`, `SetPlayedWith`, `SetListenForFriendsMessages` and the
-  friend messaging calls.
+- `SetPersonaName`, `SetListenForFriendsMessages` and the friend messaging
+  calls.
 - The friend groups: `GetFriendsGroupCount` and its index reads.
 
 [Flat API](Flat-API) explains the calling convention.

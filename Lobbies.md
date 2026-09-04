@@ -3,11 +3,12 @@
 Since v0.3.0. `steam.lobbies` is the curated layer over `ISteamMatchmaking`:
 create, join and search lobbies, read and write lobby data, send lobby chat.
 
-Three methods are `async` and await their call result through the dispatch pump:
-[create](#create), [join](#join) and [list](#list). Everything else reads or
-writes the client's **local lobby cache**, which only holds lobbies this user is
-in or has just found through `list`. A cached read for any other lobby answers
-with an empty string, an empty array or `0`, not with an error.
+Four methods are `async`: [create](#create), [join](#join) and [list](#list)
+await their call result through the dispatch pump, and
+[requestData](#requestdata) awaits a callback. Everything else reads or writes
+the client's **local lobby cache**, which only holds lobbies this user is in or
+has just found through `list`. A cached read for any other lobby answers with an
+empty string, an empty array or `0`, not with an error.
 
 Failures come out in three shapes: a refused async call throws
 `SteamResultError` with the `EResult` attached, a flat call that returns `false`
@@ -152,6 +153,41 @@ setMemberLimit(lobbyId: bigint, maxMembers: number): void
 Changes the limit, owner only, at most 250. Search results reflect the new
 limit after the next [list](#list).
 
+## setType
+
+Since v0.6.0.
+
+```ts
+setType(lobbyId: bigint, type: number): void
+```
+
+Changes who may find and join the lobby, owner only. `type` is the same
+`ELobbyType` [create](#create) takes: 0 private, 1 friends-only, 2 public, 3
+invisible, 4 private unique. `create` fixes the type once, and this is how a
+lobby goes public after the party filled up, or back to private.
+
+```ts
+steam.lobbies.setType(lobbyId, flat.ELobbyType.k_ELobbyTypePublic);
+```
+
+Throws `Error: steamwand: SetLobbyType returned false (...)` when the user is
+not the owner.
+
+## setJoinable
+
+Since v0.6.0.
+
+```ts
+setJoinable(lobbyId: bigint, joinable: boolean): void
+```
+
+Opens or closes the lobby to new members, owner only. A lobby that is not
+joinable still shows up in [list](#list), so this is the "match started" switch,
+not a way to hide the lobby. Use [setType](#settype) for that.
+
+Throws `Error: steamwand: SetLobbyJoinable returned false (...)` when the user
+is not the owner.
+
 ## inviteUser
 
 ```ts
@@ -161,6 +197,40 @@ inviteUser(lobbyId: bigint, steamId: bigint): void
 Invites a user. When they accept, they get a `GameLobbyJoinRequested_t`
 callback carrying the lobby id to pass to [join](#join). Subscribe to that with
 `steam.on`, see [Core API](Core-API#on).
+
+## setGameServer
+
+Since v0.6.0.
+
+```ts
+setGameServer(lobbyId: bigint, server: { steamId?: bigint; ip?: string; port?: number }): void
+```
+
+Records the game server the members should connect to. This is the handoff at
+the end of the lobby screen: the owner starts or picks a server, writes it here,
+and every member gets a `LobbyGameCreated_t` callback carrying the same values.
+
+Give a `steamId` for a Steam game server, an `ip` and `port` for a plain
+address, or all three. `ip` is a dotted quad, which this converts to the
+host-order `uint32` Steam wants. Anything left out is sent as 0, which Steam
+reads as "not set". Steam returns no result, so this cannot fail from
+JavaScript.
+
+```ts
+steam.lobbies.setGameServer(lobbyId, { ip: '192.168.0.10', port: 27015 });
+```
+
+## getGameServer
+
+Since v0.6.0.
+
+```ts
+getGameServer(lobbyId: bigint): { steamId: bigint; ip: string; port: number } | null
+```
+
+The recorded server, or `null` when the lobby has none yet. A field the owner
+did not set reads back as `0n`, `0.0.0.0` or `0`, so check the one your game
+actually uses rather than the object as a whole.
 
 ## getData
 
@@ -207,6 +277,33 @@ const lobbyId = await steam.lobbies.create(flat.ELobbyType.k_ELobbyTypePublic, 4
 steam.lobbies.setData(lobbyId, 'map', 'de_dust2');
 console.log(steam.lobbies.listData(lobbyId)); // { map: 'de_dust2' }
 ```
+
+## requestData
+
+Since v0.6.0.
+
+```ts
+requestData(lobbyId: bigint): Promise<void>
+```
+
+Pulls one lobby's data into the local cache **without joining it**. Needed for a
+lobby this user is not in and did not just find through [list](#list), for
+example one that arrived in a `GameLobbyJoinRequested_t` invite. Once it
+resolves, [getData](#getdata) and [listData](#listdata) answer for that lobby,
+so an invite can show the map and the mode before the player commits.
+
+```ts
+steam.on('GameLobbyJoinRequested_t', async (e) => {
+  await steam.lobbies.requestData(e.m_steamIDLobby);
+  console.log(steam.lobbies.getData(e.m_steamIDLobby, 'map'));
+});
+```
+
+Steam answers with a `LobbyDataUpdate_t` whose member id equals the lobby id.
+Throws `Error: steamwand: RequestLobbyData failed: lobby <id> no longer exists`
+when that answer clears its success flag, and
+`Error: steamwand: RequestLobbyData returned false (...)` when Steam refuses the
+request outright.
 
 ## getMemberData
 
@@ -266,6 +363,54 @@ steam.lobbies.sendChat(lobbyId, 'hello');
 
 Calling the returned function more than once is harmless.
 
+## onDataChange
+
+Since v0.6.0.
+
+```ts
+onDataChange(lobbyId: bigint, listener: (change: { memberSteamId: bigint | null }) => void): () => void
+```
+
+Subscribes to the data changes of one lobby and returns an unsubscribe function.
+Updates for other lobbies are filtered out.
+
+The callback says only that something changed, not what, so read the new values
+with [getData](#getdata), [listData](#listdata) or
+[getMemberData](#getmemberdata) inside the listener. `memberSteamId` is `null`
+when the **lobby's own** data changed and the member's Steam id when that member
+changed their own data. Steam signals the first case by repeating the lobby id
+in the member field; this layer turns that into `null` so there is no bogus
+Steam id to filter out.
+
+```ts
+const off = steam.lobbies.onDataChange(lobbyId, ({ memberSteamId }) => {
+  if (memberSteamId === null) console.log(steam.lobbies.listData(lobbyId));
+  else console.log(steam.lobbies.getMemberData(lobbyId, memberSteamId, 'ready'));
+});
+```
+
+## onMemberChange
+
+Since v0.6.0.
+
+```ts
+onMemberChange(lobbyId: bigint, listener: (change: LobbyMemberChange) => void): () => void
+```
+
+Subscribes to the membership changes of one lobby and returns an unsubscribe
+function. This is how a lobby screen learns that somebody joined, left, dropped
+or was thrown out.
+
+**Steam packs several `EChatMemberStateChange` bits into one callback**, so a
+member who timed out arrives as both `left` and `disconnected`. The listener
+runs once per set bit, in the order entered, left, disconnected, kicked, banned.
+
+```ts
+const off = steam.lobbies.onMemberChange(lobbyId, (c) => {
+  console.log(c.steamId, c.change, steam.lobbies.getMembers(lobbyId).length);
+});
+```
+
 ## Types
 
 ### LobbySearchOptions
@@ -294,28 +439,36 @@ Handed to an [onChat](#onchat) listener.
 | `senderSteamId` | `bigint` | Steam id of the member who sent it. |
 | `message`       | `string` | The text, decoded as UTF-8, terminator removed. |
 
+### LobbyMemberChange
+
+Since v0.6.0. Handed to an [onMemberChange](#onmemberchange) listener.
+
+| Field       | Type     | Meaning |
+| ----------- | -------- | ------- |
+| `steamId`   | `bigint` | Steam id of the member this happened to. |
+| `bySteamId` | `bigint` | Steam id of whoever caused it. The same as `steamId` unless somebody was kicked or banned. |
+| `change`    | `'entered' \| 'left' \| 'disconnected' \| 'kicked' \| 'banned'` | The `EChatMemberStateChange` bit that was set. |
+
 ## Errors
 
 | Shape | When |
 | --- | --- |
 | `SteamResultError` | `CreateLobby` completed with a non-OK `EResult`. It is the only method here that reports through an `EResult`. |
 | `Error: steamwand: JoinLobby failed: <EChatRoomEnterResponse name>` | The join was refused. Not an `EResult`, so not a `SteamResultError`. |
-| `Error: steamwand: <call> returned false (invalid handle or argument?)` | `SetLobbyData`, `DeleteLobbyData`, `SetLobbyOwner`, `SetLobbyMemberLimit`, `InviteUserToLobby` or `SendLobbyChatMsg` returned `false`. Usually: not the owner, not in the lobby, or a value over its cap. |
+| `Error: steamwand: <call> returned false (invalid handle or argument?)` | `SetLobbyData`, `DeleteLobbyData`, `SetLobbyOwner`, `SetLobbyMemberLimit`, `SetLobbyType`, `SetLobbyJoinable`, `InviteUserToLobby`, `RequestLobbyData` or `SendLobbyChatMsg` returned `false`. Usually: not the owner, not in the lobby, or a value over its cap. |
+| `Error: steamwand: RequestLobbyData failed: lobby <id> no longer exists` | [requestData](#requestdata) got its answer with the success flag clear. |
 | `SteamApiCallError` | `create`, `join` or `list` never produced a usable result, or completed carrying a different callback struct. See [How It Works](How-It-Works). |
 
-`leave` and `setMemberData` have no failure path at all, because Steam returns
-nothing from them.
+`leave`, `setMemberData` and `setGameServer` have no failure path at all,
+because Steam returns nothing from them.
 
 ## What this layer does not do
 
 The rest of `ISteamMatchmaking` is on the raw generated `steam.matchmaking`:
 
-- `SetLobbyType` and `SetLobbyJoinable`, which change a lobby after
-  [create](#create) fixed its type.
-- `SetLobbyGameServer` and `GetLobbyGameServer`, the handoff from a lobby to a
-  game server, plus the `LobbyGameCreated_t` callback.
-- `RequestLobbyData`, which pulls one uncached lobby's data without joining, and
-  `SetLinkedLobby`.
+- `SetLinkedLobby`, which chains a second lobby to this one.
+- The `LobbyGameCreated_t` callback that [setGameServer](#setgameserver) raises
+  on every member.
 - The filters `list` does not expose: `AddRequestLobbyListNearValueFilter`,
   `AddRequestLobbyListCompatibleMembersFilter`, and the non-equality
   `ELobbyComparison` members.
@@ -324,8 +477,7 @@ The rest of `ISteamMatchmaking` is on the raw generated `steam.matchmaking`:
 - Server browsing, which is a separate interface (`ISteamMatchmakingServers`)
   and is not wrapped at all.
 
-The lobby callbacks are not wrapped either, apart from the chat one. Subscribe
-to `LobbyDataUpdate_t`, `LobbyChatUpdate_t` (someone joined, left or was kicked)
-and `GameLobbyJoinRequested_t` with `steam.on`, which decodes them from the
-generated layouts. [Flat API](Flat-API) explains the calling convention, and
-[Core API](Core-API#on) covers `steam.on`.
+`GameLobbyJoinRequested_t` and `LobbyGameCreated_t` are not wrapped either.
+Subscribe to them with `steam.on`, which decodes them from the generated
+layouts. [Flat API](Flat-API) explains the calling convention, and [Core
+API](Core-API#on) covers `steam.on`.

@@ -6,10 +6,12 @@ achievements and the per-user stats of the logged-in account.
 Steam loads the current user's stats during `init`, so the read methods answer
 right away. Almost everything here is a local read against the client's copy.
 `unlock`, `clear`, `store` and `resetAll` are the only synchronous methods that
-send anything to Steam, and only three methods are `async`:
+send anything to Steam, and five methods are `async`:
 [getNumberOfCurrentPlayers](#getnumberofcurrentplayers),
-[getGlobalPercentages](#getglobalpercentages) and
-[requestUserStats](#requestuserstats).
+[getGlobalPercentages](#getglobalpercentages),
+[requestUserStats](#requestuserstats),
+[requestGlobalStats](#requestglobalstats) and
+[achievementIcon](#achievementicon).
 
 Failures come out in two shapes. A flat call that returns `false`, which for
 this interface almost always means the API name is not one this app defines,
@@ -18,9 +20,7 @@ refuses throws `SteamResultError` with the `EResult` attached. See
 [Errors](#errors).
 
 The `Stats` instance is created lazily and cached on the `Steam` object. The
-leaderboard half of the same interface lives on
-[Leaderboards](Leaderboards); the global stat calls stay on the raw
-`steam.userStats`.
+leaderboard half of the same interface lives on [Leaderboards](Leaderboards).
 
 ## isAchieved
 
@@ -68,6 +68,34 @@ language. The text comes from the achievement configuration on the partner site,
 so a field that was never configured reads back as an empty string, and an
 unknown API name gives three empty fields rather than an error. A hidden
 achievement has an empty `description` until the user unlocks it.
+
+## achievementIcon
+
+Since v0.6.0.
+
+```ts
+achievementIcon(name: string): Promise<number | null>
+```
+
+The Steam image handle of the achievement's icon, or `null` when the
+achievement has none configured. Decode the pixels with
+[system.image](System#image).
+
+Steam either has the icon cached, in which case the promise resolves at once, or
+it starts a download and answers with `UserAchievementIconFetched_t`. Both paths
+end here, so there is no handle of `0` to check for. The icon is the locked or
+the unlocked one, whichever matches the current state, so read it again after
+[unlock](#unlock).
+
+```ts
+const handle = await steam.stats.achievementIcon('ACH_WIN_ONE_GAME');
+const icon = handle === null ? null : steam.system.image(handle);
+console.log(icon?.width, icon?.height);
+```
+
+**An API name this app does not define never gets an answer.** Steam does not
+say "no such achievement" here, so the promise waits until the session closes.
+Check the name against [listAchievements](#listachievements) first.
 
 ## listAchievements
 
@@ -124,6 +152,26 @@ steam.stats.setInt('kills', kills);
 steam.stats.store();
 if (kills < 100) steam.stats.indicateProgress('ACH_100_KILLS', kills, 100);
 else steam.stats.unlock('ACH_100_KILLS');
+```
+
+## getProgressLimits
+
+Since v0.6.0.
+
+```ts
+getProgressLimits(name: string): { min: number; max: number } | null
+```
+
+The progress range the partner site configured for the achievement, or `null`
+for an achievement with no progress configured. Saves hard-coding the "of 100"
+in [indicateProgress](#indicateprogress), so the toast stays right when the
+configuration changes.
+
+```ts
+const limits = steam.stats.getProgressLimits('ACH_100_KILLS');
+if (limits) {
+  steam.stats.indicateProgress('ACH_100_KILLS', steam.stats.getInt('kills'), limits.max);
+}
 ```
 
 ## getInt
@@ -247,31 +295,136 @@ Downloads **another** user's stats and achievements into Steam's local cache.
 The current user's are already there, so this is only for other people.
 
 The method returns nothing on purpose. Once it resolves, the values are in the
-cache and you read them with the user-scoped calls on the generated interface:
-`GetUserStatInt32`, `GetUserStatFloat`, `GetUserAchievement` and
-`GetUserAchievementAndUnlockTime`.
+cache and you read them with [getUserAchievement](#getuserachievement),
+[getUserInt](#getuserint) and [getUserFloat](#getuserfloat).
 
 ```ts
-import { init, out } from 'steamwand.js';
-
-const steam = init({ appId: 480 });
 const friend = 76561197960287930n;
 await steam.stats.requestUserStats(friend);
-
-const kills = out.int32();
-steam.userStats.GetUserStatInt32(friend, 'kills', kills.buffer);
-console.log(kills.value);
-steam.close();
+console.log(steam.stats.getUserInt(friend, 'kills'));
 ```
 
 Throws `SteamResultError` with `operation: 'RequestUserStats'`, typically
 `k_EResultFail` when the other user's profile is private.
 
+## getUserAchievement
+
+Since v0.6.0.
+
+```ts
+getUserAchievement(steamId: bigint, name: string): AchievementState
+```
+
+Another user's achievement with its unlock time, in the same
+[AchievementState](#achievementstate) shape as
+[getAchievement](#getachievement).
+
+**[requestUserStats](#requestuserstats) must have resolved for that user
+first.** This is a local read against the cache it filled, so a user who is not
+in the cache throws the same plain `Error` as an unknown API name.
+
+```ts
+await steam.stats.requestUserStats(friend);
+console.log(steam.stats.getUserAchievement(friend, 'ACH_WIN_ONE_GAME').achieved);
+```
+
+## getUserInt
+
+Since v0.6.0.
+
+```ts
+getUserInt(steamId: bigint, name: string): number
+```
+
+Another user's INT stat, 0 when they never set it.
+[requestUserStats](#requestuserstats) must have resolved for that user first.
+
+## getUserFloat
+
+Since v0.6.0.
+
+```ts
+getUserFloat(steamId: bigint, name: string): number
+```
+
+Another user's FLOAT or AVGRATE stat, the latter as their current average.
+[requestUserStats](#requestuserstats) must have resolved for that user first.
+
+## requestGlobalStats
+
+Since v0.6.0.
+
+```ts
+requestGlobalStats(historyDays?: number): Promise<void>
+```
+
+Downloads this app's **aggregated** global stats into Steam's local cache.
+Global stats are the sums over every player, and only a stat the partner site
+marks as aggregated has one. Nothing in this group reads back before this
+resolves, so it is always the first call.
+
+`historyDays` is how many days of daily history to fetch as well, at most 60,
+default `0` for the totals only. [getGlobalIntHistory](#getglobalinthistory)
+reads no more days than were requested here.
+
+```ts
+await steam.stats.requestGlobalStats(7);
+console.log(steam.stats.getGlobalInt('kills_total'));
+console.log(steam.stats.getGlobalIntHistory('kills_total', 7));
+```
+
+Throws `SteamResultError` with `operation: 'RequestGlobalStats'`, for example
+`k_EResultInvalidState` when the app aggregates no stat at all.
+
+## getGlobalInt
+
+Since v0.6.0.
+
+```ts
+getGlobalInt(name: string): bigint
+```
+
+The global total of an INT stat. It sums over every player, so it is 64-bit and
+comes back as a `bigint`. [requestGlobalStats](#requestglobalstats) must have
+resolved first.
+
+## getGlobalDouble
+
+Since v0.6.0.
+
+```ts
+getGlobalDouble(name: string): number
+```
+
+The global total of a FLOAT stat.
+[requestGlobalStats](#requestglobalstats) must have resolved first.
+
+## getGlobalIntHistory
+
+Since v0.6.0.
+
+```ts
+getGlobalIntHistory(name: string, days: number): bigint[]
+```
+
+The daily history of an INT global stat, one total per day, **today first**.
+[requestGlobalStats](#requestglobalstats) must have resolved with at least this
+many `historyDays`, or the history is not in the cache.
+
+The array is shorter than `days` when Steam has less history, and empty when it
+has none, so read it by length rather than by index.
+
+```ts
+await steam.stats.requestGlobalStats(7);
+const [today, yesterday] = steam.stats.getGlobalIntHistory('kills_total', 7);
+```
+
 ## Types
 
 ### AchievementState
 
-Returned by [getAchievement](#getachievement).
+Returned by [getAchievement](#getachievement) and
+[getUserAchievement](#getuserachievement).
 
 | Field        | Type             | Meaning |
 | ------------ | ---------------- | ------- |
@@ -295,8 +448,8 @@ Returned by [getDisplay](#getdisplay). All three come from
 | --- | --- |
 | `Error: steamwand: <call> returned false (invalid handle or argument?)` | A flat call returned `false`. For this interface that is almost always an API name the app does not define, or a name used with the wrong type (`getInt` on a FLOAT stat). `<call>` is the flat name: `GetAchievement`, `SetStatInt32`, `StoreStats`, and so on. |
 | `Error: steamwand: GetNumberOfCurrentPlayers failed (is Steam online?)` | The player-count result came back with its success flag clear. |
-| `SteamResultError` | `RequestGlobalAchievementPercentages` or `RequestUserStats` completed with a non-OK `EResult`. `operation` and `result` are on the error. |
-| `SteamApiCallError` | One of the three async calls never produced a usable result, or completed carrying a different callback struct. See [How It Works](How-It-Works). |
+| `SteamResultError` | `RequestGlobalAchievementPercentages`, `RequestUserStats` or `RequestGlobalStats` completed with a non-OK `EResult`. `operation` and `result` are on the error. |
+| `SteamApiCallError` | One of the four call-result methods never produced a usable result, or completed carrying a different callback struct. See [How It Works](How-It-Works). |
 
 There is no separate "stat does not exist" error class. A wrong API name and a
 wrong type both surface as the same plain `Error`, so check the name against
@@ -307,16 +460,12 @@ wrong type both surface as the same plain `Error`, so check the name against
 The rest of `ISteamUserStats` is on the raw generated `steam.userStats`:
 
 - Leaderboards. Those are wrapped separately, on [Leaderboards](Leaderboards).
-- App-wide global stats: `RequestGlobalStats`, `GetGlobalStatInt64`,
-  `GetGlobalStatDouble`, and the two `...History...` variants.
-- The user-scoped reads after [requestUserStats](#requestuserstats):
-  `GetUserStatInt32`, `GetUserStatFloat`, `GetUserAchievement`,
-  `GetUserAchievementAndUnlockTime`.
-- `GetAchievementIcon`, which returns a Steam image handle you resolve through
-  `ISteamUtils`.
+- `GetGlobalStatHistoryDouble`, the FLOAT counterpart of
+  [getGlobalIntHistory](#getglobalinthistory).
 - `GetMostAchievedAchievementInfo` and `GetNextMostAchievedAchievementInfo`, the
   iterator form of the global percentages.
-- `GetAchievementProgressLimitsInt32` and `GetAchievementProgressLimitsFloat`.
+- `GetAchievementProgressLimitsFloat`, the FLOAT counterpart of
+  [getProgressLimits](#getprogresslimits).
 
 Those take raw `Buffer` out params and return flat booleans. [Flat
 API](Flat-API) explains the calling convention.

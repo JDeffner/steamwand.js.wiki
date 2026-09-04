@@ -5,8 +5,9 @@ read, write, list and delete Steam Cloud files for the current user and app.
 
 Reads and writes go through Valve's async path (`FileWriteAsync`,
 `FileReadAsync`), so a slow disk or a large file never blocks the Node event
-loop. Those two methods are `async`; everything else here is a local read or a
-one-line synchronous call. A non-OK `EResult` becomes a `SteamResultError`, and
+loop. Those two are `async`, and so are [share](#share) and
+[writeBatch](#writebatch); everything else here is a local read or a one-line
+synchronous call. A non-OK `EResult` becomes a `SteamResultError`, and
 a flat call that returns `false` becomes a plain `Error`. See
 [Errors](#errors).
 
@@ -42,6 +43,34 @@ await steam.cloud.writeFile('save01.json', JSON.stringify({ level: 3 }));
 
 Throws `SteamResultError` with `operation: 'FileWriteAsync'` on a non-OK result,
 for example `k_EResultLimitExceeded` when the quota is full.
+
+## writeBatch
+
+Since v0.6.0.
+
+```ts
+writeBatch<T>(fn: () => Promise<T> | T): Promise<T>
+```
+
+Groups several writes into one save, so Steam syncs them together. A save game
+spread over more than one file is only consistent as a set: inside the callback
+Steam holds the sync back, and it starts one sync for everything written once
+the callback finished.
+
+```ts
+await steam.cloud.writeBatch(async () => {
+  await steam.cloud.writeFile('save01/meta.json', JSON.stringify({ level: 3 }));
+  await steam.cloud.writeFile('save01/world.bin', worldBytes);
+});
+```
+
+The callback is awaited, so it may be async, and its return value comes back
+from `writeBatch`. Anything it does that is not a cloud write is allowed; it
+just delays the sync. The batch is always closed, even when the callback throws,
+and the callback's own error is the one that reaches the caller.
+
+Throws `Error: steamwand: BeginFileWriteBatch returned false (...)` when Steam
+refuses to open the batch, for example because one is already open.
 
 ## readFile
 
@@ -151,6 +180,66 @@ const info = steam.cloud.getFileInfo('save01.json');
 if (info) console.log(info.sizeBytes, new Date(Number(info.timestamp) * 1000));
 ```
 
+## share
+
+Since v0.6.0.
+
+```ts
+share(name: string): Promise<bigint>
+```
+
+Publishes a cloud file and returns the `UGCHandle_t` that points at it. **The
+handle is public**: anybody who has it can download the file, so only share what
+the user meant to share.
+
+That handle is what a leaderboard entry carries through
+[attachUgc](Leaderboards#attachugc), which is how a score gets a replay attached
+to it.
+
+```ts
+await steam.cloud.writeFile('replay01.bin', replayBytes);
+const ugc = await steam.cloud.share('replay01.bin');
+const board = await steam.leaderboards.find('Feet Traveled');
+if (board) await steam.leaderboards.attachUgc(board.handle, ugc);
+```
+
+Throws `SteamResultError` with `operation: 'FileShare'`, for example
+`k_EResultFileNotFound`.
+
+## syncPlatforms
+
+Since v0.6.0.
+
+```ts
+syncPlatforms(name: string): number
+```
+
+Which platforms the file syncs to, as an `ERemoteStoragePlatform` bit mask: 1
+Windows, 2 macOS, 8 Linux, 16 Switch, 32 Android, 64 iOS, and -1 for all.
+
+## setSyncPlatforms
+
+Since v0.6.0.
+
+```ts
+setSyncPlatforms(name: string, platforms: number): void
+```
+
+Limits a file to certain platforms. Use it for a file that only makes sense on
+one, for example key bindings a controller-only build cannot read. Steam keeps
+the file either way, it just stops downloading it elsewhere. Or the bits
+together for several platforms.
+
+```ts
+const desktop =
+  flat.ERemoteStoragePlatform.k_ERemoteStoragePlatformWindows |
+  flat.ERemoteStoragePlatform.k_ERemoteStoragePlatformLinux;
+steam.cloud.setSyncPlatforms('bindings.cfg', desktop);
+```
+
+Throws `Error: steamwand: SetSyncPlatforms returned false (...)`, which usually
+means the file does not exist.
+
 ## quota
 
 ```ts
@@ -199,6 +288,50 @@ Turns cloud sync on or off for this app, for this session. Meant for an in-game
 it cannot switch sync on while the account has it off. Steam gives no result
 here, so it cannot fail from JavaScript.
 
+## onLocalFileChange
+
+Since v0.6.0.
+
+```ts
+onLocalFileChange(listener: () => void): () => void
+```
+
+Subscribes to the "Steam just changed files on disk" notice and returns an
+unsubscribe function. Steam fires it once after a sync changed files while the
+app was running, for example because the user played on another machine and came
+back. The callback carries nothing;
+[listLocalChanges](#listlocalchanges) says which files.
+
+```ts
+const off = steam.cloud.onLocalFileChange(() => {
+  for (const c of steam.cloud.listLocalChanges()) console.log(c.name, c.change);
+});
+// later: off();
+```
+
+## listLocalChanges
+
+Since v0.6.0.
+
+```ts
+listLocalChanges(): { name: string; change: 'updated' | 'deleted'; pathType: 'absolute' | 'apiFilename' }[]
+```
+
+The files a Steam sync changed underneath the running app. **Steam clears the
+list on the next sync**, so read it from an
+[onLocalFileChange](#onlocalfilechange) listener rather than polling for it.
+
+A game that keeps a save open in memory uses this to notice that the copy on
+disk moved on, and to offer the player a reload instead of overwriting it.
+
+| Field      | Type                              | Meaning |
+| ---------- | --------------------------------- | ------- |
+| `name`     | `string`                          | The file, named the way `pathType` says. |
+| `change`   | `'updated' \| 'deleted'`          | From `ERemoteStorageLocalFileChange`. |
+| `pathType` | `'absolute' \| 'apiFilename'`     | From `ERemoteStorageFilePathType`. `apiFilename` names it the way the rest of this layer does; `absolute` is a full path on disk. |
+
+Empty when nothing changed.
+
 ## Types
 
 ### CloudFile
@@ -232,9 +365,9 @@ Returned by [quota](#quota).
 
 | Shape | When |
 | --- | --- |
-| `SteamResultError` | `FileWriteAsync` or `FileReadAsync` completed with a non-OK `EResult`. Common values: `k_EResultLimitExceeded` (quota full), `k_EResultFileNotFound`, `k_EResultDiskFull`. |
+| `SteamResultError` | `FileWriteAsync`, `FileReadAsync` or `FileShare` completed with a non-OK `EResult`. Common values: `k_EResultLimitExceeded` (quota full), `k_EResultFileNotFound`, `k_EResultDiskFull`. |
 | `Error: steamwand: cloud file does not exist: <name>` | `readFile`, before it calls anything native. |
-| `Error: steamwand: <call> returned false (invalid handle or argument?)` | `FileDelete`, `FileForget`, `FileReadAsyncComplete` or `GetQuota` returned `false`. |
+| `Error: steamwand: <call> returned false (invalid handle or argument?)` | `FileDelete`, `FileForget`, `FileReadAsyncComplete`, `SetSyncPlatforms`, `BeginFileWriteBatch` or `GetQuota` returned `false`. |
 | `SteamApiCallError` | The read or the write never produced a usable result, or completed carrying a different callback struct. See [How It Works](How-It-Works). |
 
 ## What this layer does not do
@@ -245,15 +378,9 @@ The rest of `ISteamRemoteStorage` is on the raw generated `steam.remoteStorage`:
   pair is wrapped instead, on purpose.
 - Streaming writes: `FileWriteStreamOpen`, `...WriteChunk`, `...Close`,
   `...Cancel`, for a file assembled in pieces.
-- `BeginFileWriteBatch` and `EndFileWriteBatch`, which tell Steam that several
-  writes belong to one save so it syncs them together.
-- `FileShare`, which turns a cloud file into a public `UGCHandle_t`. That is the
-  handle [Leaderboards](Leaderboards#attachugc) attaches to a score entry, and
-  the input to `UGCDownload`, `UGCRead`, `GetUGCDetails` and the cached-UGC
-  calls.
-- `SetSyncPlatforms` and `GetSyncPlatforms`, the per-file platform mask.
-- `GetLocalFileChangeCount` and `GetLocalFileChange`, which report what an
-  external Steam sync changed underneath a running game.
+- Downloading somebody else's shared file: `UGCDownload`, `UGCRead`,
+  `GetUGCDetails` and the cached-UGC calls, which all take the handle
+  [share](#share) hands out.
 - The whole deprecated `PublishWorkshopFile` family. Use
   [Workshop](Workshop) instead.
 
